@@ -1,5 +1,16 @@
 {
   "mention": true,
   "ci": "DucanhDaniel",
-  "infra": "DucanhDaniel"
+  "infra": "DucanhDaniel",
+  "learning": {
+    "min_new_runs": 50,
+    "label_wait_days": 7,
+    "workflows": [
+      "Build"
+    ],
+    "auto_replace": false
+  },
+  "model": {
+    "version": "v1"
+  }
 }

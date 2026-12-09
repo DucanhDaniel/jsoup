@@ -52,6 +52,18 @@ jobs:
           cd "$HOME/p3/p3-demo"
           if [ -f p3demo_code.zip ] && [ ! -d p3demo_code/src ]; then python -c "import zipfile; zipfile.ZipFile('p3demo_code.zip').extractall('p3demo_code')"; fi
           ls "$HOME/p3/p3-demo" "$HOME/p3/p3-c-weights" "$HOME/p3/p3-cause-weights"
+      - name: Use the model version in .github/ci-triage.json (09/12, ci-learn.yml)
+        # PR "Cập nhật mô hình" đã merge -> mục "model" trỏ tới release model-vN chứa weight mới; chưa có thì dùng bản gốc
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REL=$(gh api "repos/${{ github.repository }}/contents/.github/ci-triage.json" --jq .content | base64 -d \
+                | python -c "import json,sys; print((json.load(sys.stdin).get('model') or {}).get('release',''))" || true)
+          if [ -n "$REL" ] && gh release download "$REL" -p model_soft0.pt -D "$HOME/p3/model" -R "${{ github.repository }}"; then
+            echo "WEIGHTS=$HOME/p3/model/model_soft0.pt" >> "$GITHUB_ENV"; echo "mô hình: $REL"
+          else
+            echo "WEIGHTS=$HOME/p3/p3-c-weights/C_s0_fold{fold}.model_soft0.pt" >> "$GITHUB_ENV"; echo "mô hình: bản gốc"
+          fi
       - name: Triage
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -64,7 +76,7 @@ jobs:
           export PYTHONPATH="$PWD/src"
           python -m project3.demo.bot --repo "${{ github.repository }}" --run-id "${{ github.event.workflow_run.id }}" \
             ${PR:+--pr "$PR"} --bundle "$HOME/p3/p3-demo" \
-            --weights "$HOME/p3/p3-c-weights/C_s0_fold{fold}.model_soft0.pt" \
+            --weights "$WEIGHTS" \
             --cause-weights "$HOME/p3/p3-cause-weights/CAUSED_s0_fold{fold}.model_soft0.pt" \
             --verify-out "$RUNNER_TEMP/plan.json"
       - id: plan

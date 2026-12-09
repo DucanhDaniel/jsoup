@@ -1,0 +1,88 @@
+name: CI triage — học lại mô hình
+# Hằng tháng (09/12/2026): thu run lỗi mới của repo đã có nhãn (cũ hơn label_wait_days), đủ min_new_runs thì học lại mô hình
+# phân loại trên Kaggle GPU (GitHub Actions không có GPU), rồi mở PR "Cập nhật mô hình" kèm bảng so sánh mô hình cũ/mới.
+# Mô hình chỉ đổi khi PR được merge (sửa mục "model" trong .github/ci-triage.json; weight ở release model-vN).
+# Cấu hình: mục "learning" trong .github/ci-triage.json. Cần secret KAGGLE_API_TOKEN.
+on:
+  schedule:
+    - cron: '0 2 1 * *'   # 02:00 UTC ngày 1 mỗi tháng
+  workflow_dispatch:
+    inputs:
+      since:
+        description: 'Thu run từ ngày (YYYY-MM-DD); trống = mốc học lần trước'
+        required: false
+
+permissions:
+  contents: write        # tạo nhánh + release chứa weight
+  pull-requests: write
+  issues: write          # báo cáo tháng
+
+jobs:
+  learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      KAGGLE_USER: ducanhpham2k5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: pip install -q numpy pandas pyarrow duckdb requests kaggle six
+      - name: Download code
+        run: |
+          kaggle datasets download "$KAGGLE_USER/p3-demo" -p "$HOME/p3/p3-demo" --unzip --force
+          cd "$HOME/p3/p3-demo"
+          if [ -f p3demo_code.zip ] && [ ! -d p3demo_code/src ]; then python -c "import zipfile; zipfile.ZipFile('p3demo_code.zip').extractall('p3demo_code')"; fi
+          echo "PYTHONPATH=$HOME/p3/p3-demo/p3demo_code/src" >> "$GITHUB_ENV"
+      - name: Monthly report (bình luận của bot trong 30 ngày)
+        run: python -m project3.demo.learn monitor --repo "${{ github.repository }}" --apply | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Collect new labelled runs
+        id: collect
+        run: |
+          python -m project3.demo.learn collect --repo "${{ github.repository }}" --out "$RUNNER_TEMP/recs" \
+            ${{ inputs.since && format('--since {0}', inputs.since) || '' }}
+          python - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          m = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "recs", "collect.json")))
+          print(f"enough={'true' if m['enough'] else 'false'}")
+          print(f"until={m['until']}")
+          print(f"n={m['n_labeled']}")
+          EOF
+      - name: Not enough data
+        if: steps.collect.outputs.enough != 'true'
+        run: echo "Chỉ có ${{ steps.collect.outputs.n }} run mới có nhãn, chưa đủ để học lại." >> "$GITHUB_STEP_SUMMARY"
+      - name: Pack and upload to Kaggle
+        if: steps.collect.outputs.enough == 'true'
+        run: |
+          D="$RUNNER_TEMP/learn-new"; mkdir -p "$D"
+          python -m project3.demo.learn pack --recs "$RUNNER_TEMP/recs" --out "$D/new"
+          python -c "from project3.model.pack import bundle_code; bundle_code('$D')"
+          cp "$HOME/p3/p3-demo/norm.json" "$D/"
+          REL=$(python -c "import json; print((json.load(open('.github/ci-triage.json')).get('model') or {}).get('release',''))" 2>/dev/null || true)
+          if [ -n "$REL" ]; then gh release download "$REL" -p model_soft0.pt -D "$D" -R "${{ github.repository }}"; fi
+          echo "{\"title\": \"p3-learn-new\", \"id\": \"$KAGGLE_USER/p3-learn-new\", \"licenses\": [{\"name\": \"other\"}]}" > "$D/dataset-metadata.json"
+          kaggle datasets version -p "$D" -m "${{ github.repository }} đến ${{ steps.collect.outputs.until }}" --dir-mode zip \
+            || kaggle datasets create -p "$D" --dir-mode zip
+          for i in $(seq 1 30); do [ "$(kaggle datasets status $KAGGLE_USER/p3-learn-new | tail -1)" = "ready" ] && break; sleep 20; done
+      - name: Train on Kaggle GPU
+        if: steps.collect.outputs.enough == 'true'
+        run: |
+          K="$HOME/p3/p3-demo/p3demo_code/src/project3/demo/learn_kernel"
+          kaggle kernels push -p "$K"
+          while true; do
+            s=$(kaggle kernels status "$KAGGLE_USER/p3-learn" | tail -1); echo "$s"
+            echo "$s" | grep -qE "RUNNING|QUEUED" || break; sleep 120
+          done
+          echo "$s" | grep -q COMPLETE
+          kaggle kernels output "$KAGGLE_USER/p3-learn" -p "$RUNNER_TEMP/out"
+      - name: Open model-update PR
+        if: steps.collect.outputs.enough == 'true'
+        run: |
+          O="$RUNNER_TEMP/out/update"
+          python -m project3.demo.learn render --report "$O/report.json" >> "$GITHUB_STEP_SUMMARY"
+          python -m project3.demo.learn pr --repo "${{ github.repository }}" --report "$O/report.json" \
+            --weights "$O/model_soft0.pt" --until "${{ steps.collect.outputs.until }}" --apply
