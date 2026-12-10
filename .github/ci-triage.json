@@ -11,6 +11,8 @@
     "auto_replace": false
   },
   "model": {
-    "version": "v1"
+    "version": "v2",
+    "release": "model-v2",
+    "trained_until": "2026-12-03"
   }
 }
