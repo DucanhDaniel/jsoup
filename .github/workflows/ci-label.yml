@@ -1,0 +1,44 @@
+name: CI triage — xác nhận loại lỗi
+# 10/12/2026: khi pull request đóng (merge hoặc không), bot thêm vào cuối mỗi bình luận phân tích của nó 15 ô tích loại
+# lỗi (tích sẵn loại bot đoán) + ô "Đã kiểm tra". Dev tích lại nếu bot đoán sai; nhãn này được ưu tiên hơn nhãn quy tắc
+# khi học lại mô hình (ci-learn.yml) và được thống kê trong báo cáo tháng.
+# pull_request_target: chạy với code của nhánh chính, KHÔNG checkout code của PR, chỉ sửa bình luận của bot.
+on:
+  pull_request_target:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      closed_since:
+        description: 'Chạy bù cho các PR đã đóng từ ngày (YYYY-MM-DD)'
+        required: true
+
+permissions:
+  issues: write          # sửa bình luận của bot
+  pull-requests: read
+  contents: read
+
+jobs:
+  confirm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download code
+        run: |
+          pip install -q requests kaggle six
+          kaggle datasets download ducanhpham2k5/p3-demo -p "$HOME/p3/p3-demo" --unzip --force
+          cd "$HOME/p3/p3-demo"
+          if [ -f p3demo_code.zip ] && [ ! -d p3demo_code/src ]; then python -c "import zipfile; zipfile.ZipFile('p3demo_code.zip').extractall('p3demo_code')"; fi
+          echo "PYTHONPATH=$HOME/p3/p3-demo/p3demo_code/src" >> "$GITHUB_ENV"
+      - name: Add label confirmation to bot comments
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            python -m project3.demo.confirm add --repo "${{ github.repository }}" --closed-since "${{ inputs.closed_since }}" --apply
+          else
+            python -m project3.demo.confirm add --repo "${{ github.repository }}" --pr ${{ github.event.pull_request.number }} --apply
+          fi
