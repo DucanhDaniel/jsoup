@@ -93,6 +93,6 @@ jobs:
         if: steps.collect.outputs.enough == 'true'
         run: |
           O="$RUNNER_TEMP/out/update"
-          python -m project3.demo.learn render --report "$O/report.json" >> "$GITHUB_STEP_SUMMARY"
+          python -m project3.demo.learn render --report "$O/report.json" --collect "$RUNNER_TEMP/recs/collect.json" >> "$GITHUB_STEP_SUMMARY"
           python -m project3.demo.learn pr --repo "${{ github.repository }}" --report "$O/report.json" \
-            --weights "$O/model_soft0.pt" --until "${{ steps.collect.outputs.until }}" --apply
+            --weights "$O/model_soft0.pt" --until "${{ steps.collect.outputs.until }}" --collect "$RUNNER_TEMP/recs/collect.json" --apply
