@@ -27,10 +27,8 @@ import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.Charset;
-import java.nio.charset.IllegalCharsetNameException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
 import java.util.Random;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -140,7 +138,7 @@ public final class DataUtil {
         StreamParser streamer = new StreamParser(parser);
         String charsetName = charset != null? charset.name() : null;
         try {
-            DataUtil.CharsetDoc charsetDoc = DataUtil.detectCharset(openStream(path), charsetName, baseUri, parser);
+            CharsetDoc charsetDoc = DataUtil.detectCharset(openStream(path), charsetName, baseUri, parser);
             Reader reader = new SimpleStreamReader(charsetDoc.input, charsetDoc.charset);
             streamer.parse(reader, baseUri); // initializes the parse and the document, but does not step() it
         } catch (IOException e) {
@@ -207,19 +205,6 @@ public final class DataUtil {
         }
     }
 
-    /** A struct to return a detected charset, and a document (if fully read). */
-    static class CharsetDoc {
-        Charset charset;
-        InputStream input;
-        @Nullable Document doc;
-
-        CharsetDoc(Charset charset, @Nullable Document doc, InputStream input) {
-            this.charset = charset;
-            this.input = input;
-            this.doc = doc;
-        }
-    }
-
     static Document parseInputStream(@Nullable ControllableInputStream input, @Nullable String charsetName, String baseUri, Parser parser) throws IOException {
         if (input == null) return new Document(baseUri); // empty body
 
@@ -238,7 +223,7 @@ public final class DataUtil {
     private static final Evaluator metaCharset = Selector.evaluatorOf("meta[http-equiv=content-type], meta[charset]");
 
     static CharsetDoc detectCharset(ControllableInputStream input, @Nullable String charsetName, String baseUri, Parser parser) throws IOException {
-        Document doc = null;
+        Document parsedDocument = null;
         // read the start of the stream and look for a BOM or meta charset:
         // look for BOM - overrides any other header or input
         String bomCharset = detectCharsetFromBom(input); // resets / consumes appropriately
@@ -252,7 +237,7 @@ public final class DataUtil {
             input.mark(firstReadBufferSize);
             input.allowClose(false); // ignores closes during parse, in case we need to rewind
             try (Reader reader = new SimpleStreamReader(input, UTF_8)) { // input is currently capped to firstReadBufferSize
-                doc = parser.parseInput(reader, baseUri);
+                parsedDocument = parser.parseInput(reader, baseUri);
                 input.reset();
                 input.max(origMax); // reset for a full read if required
             } catch (UncheckedIOException e) {
@@ -262,20 +247,20 @@ public final class DataUtil {
             }
 
             // look for <meta http-equiv="Content-Type" content="text/html;charset=gb2312"> or HTML5 <meta charset="gb2312">
-            Elements metaElements = doc.select(metaCharset);
-            String foundCharset = null; // if not found, will keep utf-8 as best attempt
-            for (Element meta : metaElements) {
-                if (meta.hasAttr("http-equiv"))
-                    foundCharset = getCharsetFromContentType(meta.attr("content"));
-                if (foundCharset == null && meta.hasAttr("charset"))
-                    foundCharset = meta.attr("charset");
-                if (foundCharset != null)
+            Elements metaElements = parsedDocument.select(metaCharset);
+            String detectedCharset = null; // if not found, will keep utf-8 as best attempt
+            for (Element metaElement : metaElements) {
+                if (metaElement.hasAttr("http-equiv"))
+                    detectedCharset = getCharsetFromContentType(metaElement.attr("content"));
+                if (detectedCharset == null && metaElement.hasAttr("charset"))
+                    detectedCharset = metaElement.attr("charset");
+                if (detectedCharset != null)
                     break;
             }
 
             // look for <?xml encoding='ISO-8859-1'?>
-            if (foundCharset == null && doc.childNodeSize() > 0) {
-                Node first = doc.childNode(0);
+            if (detectedCharset == null && parsedDocument.childNodeSize() > 0) {
+                Node first = parsedDocument.childNode(0);
                 XmlDeclaration decl = null;
                 if (first instanceof XmlDeclaration)
                     decl = (XmlDeclaration) first;
@@ -285,18 +270,18 @@ public final class DataUtil {
                         decl = comment.asXmlDeclaration();
                 }
                 if (decl != null && decl.name().equalsIgnoreCase("xml")) {
-                    foundCharset = decl.attr("encoding");
+                    detectedCharset = decl.attr("encoding");
                 }
             }
-            foundCharset = validateCharset(foundCharset);
-            if (foundCharset != null && !foundCharset.equalsIgnoreCase(defaultCharsetName)) { // need to re-decode. (case-insensitive check here to match how validate works)
-                foundCharset = foundCharset.trim().replaceAll("[\"']", "");
-                charsetName = foundCharset;
-                doc = null;
+            detectedCharset = StringUtil.validateCharset(detectedCharset);
+            if (detectedCharset != null && !detectedCharset.equalsIgnoreCase(defaultCharsetName)) { // need to re-decode. (case-insensitive check here to match how validate works)
+                detectedCharset = detectedCharset.trim().replaceAll("[\"']", "");
+                charsetName = detectedCharset;
+                parsedDocument = null;
             } else if (input.baseReadFully()) { // if we have read fully, and the charset was correct, keep that current parse
                 input.close(); // the parser tried to close it
             } else {
-                doc = null;
+                parsedDocument = null;
             }
         } else { // specified by content type header (or by user on file load)
             Validate.notEmpty(charsetName, "Must set charset arg to character set of file to parse. Set to null to attempt to detect from HTML");
@@ -306,7 +291,7 @@ public final class DataUtil {
         if (charsetName == null)
             charsetName = defaultCharsetName;
         Charset charset = charsetName.equals(defaultCharsetName) ? UTF_8 : Charset.forName(charsetName);
-        return new CharsetDoc(charset, doc, input);
+        return new CharsetDoc(charset, parsedDocument, input);
     }
 
     static Document parseInputStream(CharsetDoc charsetDoc, String baseUri, Parser parser) throws IOException {
@@ -362,20 +347,7 @@ public final class DataUtil {
         if (m.find()) {
             String charset = m.group(1).trim();
             charset = charset.replace("charset=", "");
-            return validateCharset(charset);
-        }
-        return null;
-    }
-
-    private @Nullable static String validateCharset(@Nullable String cs) {
-        if (cs == null || cs.length() == 0) return null;
-        cs = cs.trim().replaceAll("[\"']", "");
-        try {
-            if (Charset.isSupported(cs)) return cs;
-            cs = cs.toUpperCase(Locale.ENGLISH);
-            if (Charset.isSupported(cs)) return cs;
-        } catch (IllegalCharsetNameException e) {
-            // if all this charset matching fails.... we just take the default
+            return StringUtil.validateCharset(charset);
         }
         return null;
     }
@@ -400,16 +372,28 @@ public final class DataUtil {
         input.reset();
 
         // 16 and 32 decoders consume the BOM to determine be/le; utf-8 should be consumed here
-        if (bom[0] == 0x00 && bom[1] == 0x00 && bom[2] == (byte) 0xFE && bom[3] == (byte) 0xFF || // BE
-            bom[0] == (byte) 0xFF && bom[1] == (byte) 0xFE && bom[2] == 0x00 && bom[3] == 0x00) { // LE
-            return "UTF-32"; // and I hope it's on your system
-        } else if (bom[0] == (byte) 0xFE && bom[1] == (byte) 0xFF || // BE
-            bom[0] == (byte) 0xFF && bom[1] == (byte) 0xFE) {
-            return "UTF-16"; // in all Javas
-        } else if (bom[0] == (byte) 0xEF && bom[1] == (byte) 0xBB && bom[2] == (byte) 0xBF) {
+        final boolean isUtf32BigEndian = bom[0] == 0x00 && bom[1] == 0x00 && bom[2] == (byte) 0xFE && bom[3] == (byte) 0xFF;
+        final boolean isUtf32LittleEndian = bom[0] == (byte) 0xFF && bom[1] == (byte) 0xFE && bom[2] == 0x00 && bom[3] == 0x00;
+        final boolean isUtf16BigEndian = bom[0] == (byte) 0xFE && bom[1] == (byte) 0xFF;
+        final boolean isUtf16LittleEndian = bom[0] == (byte) 0xFF && bom[1] == (byte) 0xFE;
+        final boolean isUtf8Pattern = bom[0] == (byte) 0xEF && bom[1] == (byte) 0xBB && bom[2] == (byte) 0xBF;
+
+        if (isUtf32BigEndian || isUtf32LittleEndian) {
+            return "UTF-32";
+        } else if (isUtf16BigEndian || isUtf16LittleEndian) {
+            return "UTF-16";
+        } else if (isUtf8Pattern) {
             input.read(bom, 0, 3); // consume the UTF-8 BOM
-            return "UTF-8"; // in all Javas
+            return "UTF-8";
         }
         return null;
+    }
+
+    /**
+     * @deprecated Use {@link StringUtil#validateCharset(String)}
+     */
+    @Deprecated
+    static @Nullable String validateCharset(@Nullable String charsetName) {
+        return StringUtil.validateCharset(charsetName);
     }
 }
