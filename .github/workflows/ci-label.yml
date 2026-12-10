@@ -1,8 +1,8 @@
 name: CI triage — xác nhận loại lỗi
-# 10/12/2026: khi pull request đóng (merge hoặc không), bot thêm vào cuối mỗi bình luận phân tích của nó 15 ô tích loại
+# 10/12/2026: khi pull request đóng (merge hoặc không), bot đăng một bình luận mới (có link tới bình luận phân tích) gồm 15 ô tích loại
 # lỗi (tích sẵn loại bot đoán) + ô "Đã kiểm tra". Dev tích lại nếu bot đoán sai; nhãn này được ưu tiên hơn nhãn quy tắc
 # khi học lại mô hình (ci-learn.yml) và được thống kê trong báo cáo tháng.
-# pull_request_target: chạy với code của nhánh chính, KHÔNG checkout code của PR, chỉ sửa bình luận của bot.
+# pull_request_target: chạy với code của nhánh chính, KHÔNG checkout code của PR, chỉ đăng bình luận xác nhận.
 on:
   pull_request_target:
     types: [closed]
@@ -13,8 +13,8 @@ on:
         required: true
 
 permissions:
-  issues: write          # sửa bình luận của bot
-  pull-requests: read
+  issues: write          # đăng bình luận xác nhận
+  pull-requests: write   # đăng bình luận mới vào PR cần quyền này (issues: write chỉ đủ để sửa)
   contents: read
 
 jobs:
