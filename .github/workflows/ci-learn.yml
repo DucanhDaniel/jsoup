@@ -62,23 +62,33 @@ jobs:
           python -m project3.demo.learn pack --recs "$RUNNER_TEMP/recs" --out "$D/new"
           python -c "from project3.model.pack import bundle_code; bundle_code('$D')"
           cp "$HOME/p3/p3-demo/norm.json" "$D/"
+          echo "${{ github.run_id }}-${{ github.run_attempt }}" > "$D/tag.txt"   # kernel chép ra đầu ra để đối chiếu
           REL=$(python -c "import json; print((json.load(open('.github/ci-triage.json')).get('model') or {}).get('release',''))" 2>/dev/null || true)
           if [ -n "$REL" ]; then gh release download "$REL" -p model_soft0.pt -D "$D" -R "${{ github.repository }}"; fi
           echo "{\"title\": \"p3-learn-new\", \"id\": \"$KAGGLE_USER/p3-learn-new\", \"licenses\": [{\"name\": \"other\"}]}" > "$D/dataset-metadata.json"
           kaggle datasets version -p "$D" -m "${{ github.repository }} đến ${{ steps.collect.outputs.until }}" --dir-mode zip \
             || kaggle datasets create -p "$D" --dir-mode zip
+          sleep 60   # trạng thái "ready" có thể còn là của phiên bản trước
           for i in $(seq 1 30); do [ "$(kaggle datasets status $KAGGLE_USER/p3-learn-new | tail -1)" = "ready" ] && break; sleep 20; done
       - name: Train on Kaggle GPU
         if: steps.collect.outputs.enough == 'true'
         run: |
           K="$HOME/p3/p3-demo/p3demo_code/src/project3/demo/learn_kernel"
-          kaggle kernels push -p "$K"
-          while true; do
-            s=$(kaggle kernels status "$KAGGLE_USER/p3-learn" | tail -1); echo "$s"
-            echo "$s" | grep -qE "RUNNING|QUEUED" || break; sleep 120
+          TAG="${{ github.run_id }}-${{ github.run_attempt }}"
+          for attempt in 1 2 3 4; do   # kernel phải học đúng phiên bản dataset vừa tải lên (tag.txt khớp)
+            kaggle kernels push -p "$K"
+            sleep 30
+            while true; do
+              s=$(kaggle kernels status "$KAGGLE_USER/p3-learn" | tail -1); echo "$s"
+              echo "$s" | grep -qE "RUNNING|QUEUED" || break; sleep 120
+            done
+            rm -rf "$RUNNER_TEMP/out"; kaggle kernels output "$KAGGLE_USER/p3-learn" -p "$RUNNER_TEMP/out" > /dev/null
+            got=$(cat "$RUNNER_TEMP/out/update/tag.txt" 2>/dev/null || true)
+            [ "$got" = "$TAG" ] && break
+            echo "Kernel học phiên bản dataset cũ (tag '$got', cần '$TAG'), chờ rồi chạy lại"; sleep 120
           done
-          echo "$s" | grep -q COMPLETE
-          kaggle kernels output "$KAGGLE_USER/p3-learn" -p "$RUNNER_TEMP/out"
+          [ "$got" = "$TAG" ] || { echo "Kernel không học được dữ liệu mới"; exit 1; }
+          echo "$s" | grep -q COMPLETE || { tail -c 3000 "$RUNNER_TEMP/out/p3-learn.log"; exit 1; }
       - name: Open model-update PR
         if: steps.collect.outputs.enough == 'true'
         run: |
